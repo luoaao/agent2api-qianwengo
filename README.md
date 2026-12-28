@@ -65,7 +65,7 @@ mkdir -p /tmp/qwgo-dist
 cp target/wasm32-unknown-unknown/release/agent2api_wasm_qwen_go.wasm /tmp/qwgo-dist/qwen-go.wasm
 cp pack.json wasm.json /tmp/qwgo-dist/
 cp -r assets /tmp/qwgo-dist/
-cd /tmp/qwgo-dist && zip -r ../agent2api-wasm-qwen-go-0.1.1-wasm32-unknown-unknown.zip .
+cd /tmp/qwgo-dist && zip -r ../agent2api-wasm-qwen-go-0.1.2-wasm32-unknown-unknown.zip .
 ```
 
 ## License

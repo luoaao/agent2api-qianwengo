@@ -2,9 +2,9 @@
   "id": "agent2api-wasm-qwen-go",
   "name": "千问Go",
   "description": "千问Go!（千问网页版个人助理工作台）Agent 接入：支持手机号短信验证码交互登录或粘贴网页 Cookie、多模型与智能档位对话、流式输出、文本模拟工具调用（ToolBridge）及积分/频率窗口用量查询。Cookie 不支持自动续期，失效后请重新登录或重粘 Cookie。",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "protocol": 1,
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "provider_category": "agent",
   "providers": [
     {
@@ -18,5 +18,5 @@
     "wasm32-unknown-unknown": "qwen-go.wasm"
   },
   "icons": "assets",
-  "homepage": "https://www.qianwen.com/chat/workbench"
+  "homepage": "https://github.com/luoaao/agent2api-qianwengo"
 }
