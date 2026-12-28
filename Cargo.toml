@@ -1,0 +1,24 @@
+[package]
+name = "agent2api-wasm-qwen-go"
+version = "0.1.1"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Third-party Agent2API WASM provider plugin for Qianwen Go (qianwen.com workbench, not affiliated with Alibaba/Qianwen)"
+repository = "https://github.com/luoaao/agent2api-qianwengo"
+homepage = "https://github.com/luoaao/agent2api-qianwengo"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+agent2api-wasm-sdk = { path = "sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
