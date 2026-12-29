@@ -2,7 +2,8 @@
 //!
 //! - 登录：手机号 + 短信验证码（`login.interaction.v1` 窗口内纯 HTTP 完成）或粘贴网页 Cookie（`login.forms.v1`）。
 //! - 对话：`POST https://chat2.qianwen.com/v1/chat/completions`（客户端原生 OpenAI 兼容 SSE；只需双 Cookie + 非空 `ut` 参数，无需 sign_type/sign/无线保镖头）。
-//! - 原生工具调用：直接透传 OpenAI `tools`，解析 `delta.tool_calls`（1M 上下文，不再使用 ToolBridge 文本模拟）；图片输入暂不支持（显式返回 400 不静默丢弃）。
+//! - 原生工具调用：直接透传 OpenAI `tools`，解析 `delta.tool_calls`（1M 上下文，不再使用 ToolBridge 文本模拟）。
+//! - 多模态图片输入：透传 `content` 数组中的 `image_url`（base64 data URL 内联，与客户端一致）；`deepseek-v4-pro` 不支持图片。
 //! - 用量：`GET https://member.qianwen.com/api/entitlement/credits/query`（积分余额 + 5H/每周频率窗口）。
 //! - 福利进度：只读查询 `claim.status`（客户端 kps 鉴权），不伪造原生签名做写操作。
 

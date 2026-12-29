@@ -4,10 +4,6 @@
 
 > 非官方第三方插件，与阿里巴巴/千问官方无关。当前为本地自用版本，代码与社区收录规则保持独立。
 
-## 更新记录
-
-详见 [CHANGELOG.md](CHANGELOG.md)。当前版本 **v0.1.4**（对话切换为客户端原生 OpenAI 兼容接口 `/v1/chat/completions`，1M 上下文 + 原生 `tools`/`tool_calls`/`reasoning_content`；0.1.3 福利只读查询首次入库发布）。
-
 ## 功能特性
 
 - **分组**：`provider_category: "agent"`（agent 分组，provider id `qwen-go`）。
@@ -17,6 +13,7 @@
   - 登录后用官方只读接口 `member/info` 在线校验并取真实数字 `userId` 作为账号唯一身份，同一账号用不同方式重复添加会自动合并。
 - **客户端原生 OpenAI 兼容对话（0.1.4）**：`POST https://chat2.qianwen.com/v1/chat/completions`（纯 HTTP + 双 Cookie + 非空 `ut` 参数，不带 `sign_type`/`sign` 与无线保镖头即可）；原生支持 OpenAI `messages`、流式 SSE（`content` / `reasoning_content` / `usage`），上下文 1,000,000 tokens。
 - **原生工具调用（0.1.4）**：直接透传外部 OpenAI `tools`（含 `tool_choice` / `parallel_tool_calls`），解析上游标准 `delta.tool_calls` 与 `finish_reason: "tool_calls"`，支持多轮 `role: "tool"` 工具结果回传；模型元数据声明 `supportsToolCall: true`、`toolCallEmulated: false`、`supportsReasoning: true`，不再使用 ToolBridge 文本模拟。
+- **多模态图片输入（0.1.5）**：透传 OpenAI `content` 数组中的 `image_url`（本地 base64 data URL 内联，与客户端一致；支持单条消息多图），同一原生接口直接识别，无需上传接口；`deepseek-v4-pro` 上游不支持图片（模型元数据 `supportsImages: false`），其余 12 个模型均支持。
 - **用量查询**：查询积分余额与 5 小时 / 每周频率额度窗口（按上游 `usedPercent` 换算剩余百分比）。
 
 ## 模型与积分倍率
@@ -42,8 +39,7 @@
 ## 限制说明
 
 - Cookie 无上游自动续期接口（`refresh: false`）：失效后需重新短信登录或重新粘贴 Cookie，插件会明确提示重新登录。
-- 不支持图片输入：携带图片的请求显式返回 HTTP 400。
-- 图片输入暂不支持：携带图片的请求显式返回 HTTP 400（客户端接口虽支持多模态，本插件尚未接入图片输入）。
+- 图片输入仅支持 `image_url`（base64 data URL 或可访问的图片 URL 内联）；`deepseek-v4-pro` 不支持图片。
 
 ## 安装
 
@@ -70,7 +66,7 @@ mkdir -p /tmp/qwgo-dist
 cp target/wasm32-unknown-unknown/release/agent2api_wasm_qwen_go.wasm /tmp/qwgo-dist/qwen-go.wasm
 cp pack.json wasm.json /tmp/qwgo-dist/
 cp -r assets /tmp/qwgo-dist/
-cd /tmp/qwgo-dist && zip -r ../agent2api-wasm-qwen-go-0.1.4-wasm32-unknown-unknown.zip .
+cd /tmp/qwgo-dist && zip -r ../agent2api-wasm-qwen-go-0.1.5-wasm32-unknown-unknown.zip .
 ```
 
 ## License
@@ -84,3 +80,5 @@ AGPL-3.0-only（与内置官方 WASM SDK 保持一致；`sdk/` 来自 [Providers
 
 
 - **0.1.4 客户端原生对话接口**：对话从网页 `/api/v1/chat` 切换为客户端原生 OpenAI 兼容接口 `POST https://chat2.qianwen.com/v1/chat/completions`（查询参数 `ut=abc` 等，不带 `sign_type`/`sign`，仅双 Cookie + 最小请求头），上下文提升至 1,000,000 tokens，支持原生 `tools`/`tool_calls`/`reasoning_content`/`usage` 与 `stream: true` SSE；模型目录按客户端 `/api/v1/agent/model/panel` 更新（最大输出 128k/368k/384k），新增 kimi-k3.2-flash、kimi-k3.1-pro、mobile-office-assis-flash-l20d。
+
+- **0.1.5 多模态图片输入**：`messages` 的 `content` 支持数组形式并透传 `image_url`（`{"type":"image_url","image_url":{"url":"data:image/...;base64,..."}}`，也兼容 `image_url` 直接为字符串与 `input_image`），纯文本消息仍合并为字符串；模型元数据按客户端面板真实多模态标记 `supportsImages`（`deepseek-v4-pro` 为 `false`，其余为 `true`）。

@@ -12,22 +12,23 @@ pub struct ModelSpec {
     pub rate: &'static str,
     pub context: u64,
     pub max_output: u64,
+    pub images: bool,
 }
 
 pub const CATALOG: &[ModelSpec] = &[
-    ModelSpec { id: "qwen-go-lite", name: "千问Go 极速档（自动匹配·0.1x）", upstream: "qwen3.8-flash", tier: Some("lite"), rate: "0.1x", context: 1_000_000, max_output: 128_000 },
-    ModelSpec { id: "qwen-go-standard", name: "千问Go 标准档（自动匹配·0.3x）", upstream: "deepseek-v4.1-flash-1017", tier: Some("standard"), rate: "0.3x", context: 1_000_000, max_output: 384_000 },
-    ModelSpec { id: "qwen-go-advanced", name: "千问Go 高级档（自动匹配·0.5x）", upstream: "qwen4-max", tier: Some("advanced"), rate: "0.5x", context: 1_000_000, max_output: 128_000 },
-    ModelSpec { id: "qwen4.0-max-preview", name: "Qwen4-Max（0.45x）", upstream: "qwen4-max", tier: None, rate: "0.45x", context: 1_000_000, max_output: 128_000 },
-    ModelSpec { id: "qwen3.8-max", name: "Qwen3.8-Max（0.7x）", upstream: "qwen3.8-max", tier: None, rate: "0.7x", context: 1_000_000, max_output: 128_000 },
-    ModelSpec { id: "qwen3.8-flash", name: "Qwen3.8-Flash（0.05x）", upstream: "qwen3.8-flash", tier: None, rate: "0.05x", context: 1_000_000, max_output: 128_000 },
-    ModelSpec { id: "MiniMax-M4", name: "MiniMax-M4（0.35x）", upstream: "MiniMax-M4", tier: None, rate: "0.35x", context: 1_000_000, max_output: 128_000 },
-    ModelSpec { id: "kimi-k3.2-flash", name: "Kimi-K3.2-Flash（0.11x）", upstream: "kimi-k3.2-flash", tier: None, rate: "0.11x", context: 1_000_000, max_output: 368_000 },
-    ModelSpec { id: "kimi-k3.1-pro", name: "Kimi-K3.1-Pro（0.95x）", upstream: "kimi-k3.1-pro", tier: None, rate: "0.95x", context: 1_000_000, max_output: 368_000 },
-    ModelSpec { id: "deepseek-v4.1-flash-1017", name: "DeepSeek-V4.1-Flash（0.11x）", upstream: "deepseek-v4.1-flash-1017", tier: None, rate: "0.11x", context: 1_000_000, max_output: 384_000 },
-    ModelSpec { id: "glm-5.4", name: "GLM-5.4（0.69x）", upstream: "glm-5.4", tier: None, rate: "0.69x", context: 1_000_000, max_output: 128_000 },
-    ModelSpec { id: "deepseek-v4-pro", name: "DeepSeek-V4-Pro（0.46x）", upstream: "deepseek-v4-pro", tier: None, rate: "0.46x", context: 1_000_000, max_output: 384_000 },
-    ModelSpec { id: "mobile-office-assis-flash-l20d", name: "Qwen3.8-Flash（L20D·0.05x）", upstream: "mobile-office-assis-flash-l20d", tier: None, rate: "0.05x", context: 1_000_000, max_output: 128_000 },
+    ModelSpec { id: "qwen-go-lite", name: "千问Go 极速档（自动匹配·0.1x）", upstream: "qwen3.8-flash", tier: Some("lite"), rate: "0.1x", context: 1_000_000, max_output: 128_000, images: true },
+    ModelSpec { id: "qwen-go-standard", name: "千问Go 标准档（自动匹配·0.3x）", upstream: "deepseek-v4.1-flash-1017", tier: Some("standard"), rate: "0.3x", context: 1_000_000, max_output: 384_000, images: true },
+    ModelSpec { id: "qwen-go-advanced", name: "千问Go 高级档（自动匹配·0.5x）", upstream: "qwen4-max", tier: Some("advanced"), rate: "0.5x", context: 1_000_000, max_output: 128_000, images: true },
+    ModelSpec { id: "qwen4.0-max-preview", name: "Qwen4-Max（0.45x）", upstream: "qwen4-max", tier: None, rate: "0.45x", context: 1_000_000, max_output: 128_000, images: true },
+    ModelSpec { id: "qwen3.8-max", name: "Qwen3.8-Max（0.7x）", upstream: "qwen3.8-max", tier: None, rate: "0.7x", context: 1_000_000, max_output: 128_000, images: true },
+    ModelSpec { id: "qwen3.8-flash", name: "Qwen3.8-Flash（0.05x）", upstream: "qwen3.8-flash", tier: None, rate: "0.05x", context: 1_000_000, max_output: 128_000, images: true },
+    ModelSpec { id: "MiniMax-M4", name: "MiniMax-M4（0.35x）", upstream: "MiniMax-M4", tier: None, rate: "0.35x", context: 1_000_000, max_output: 128_000, images: true },
+    ModelSpec { id: "kimi-k3.2-flash", name: "Kimi-K3.2-Flash（0.11x）", upstream: "kimi-k3.2-flash", tier: None, rate: "0.11x", context: 1_000_000, max_output: 368_000, images: true },
+    ModelSpec { id: "kimi-k3.1-pro", name: "Kimi-K3.1-Pro（0.95x）", upstream: "kimi-k3.1-pro", tier: None, rate: "0.95x", context: 1_000_000, max_output: 368_000, images: true },
+    ModelSpec { id: "deepseek-v4.1-flash-1017", name: "DeepSeek-V4.1-Flash（0.11x）", upstream: "deepseek-v4.1-flash-1017", tier: None, rate: "0.11x", context: 1_000_000, max_output: 384_000, images: true },
+    ModelSpec { id: "glm-5.4", name: "GLM-5.4（0.69x）", upstream: "glm-5.4", tier: None, rate: "0.69x", context: 1_000_000, max_output: 128_000, images: true },
+    ModelSpec { id: "deepseek-v4-pro", name: "DeepSeek-V4-Pro（0.46x）", upstream: "deepseek-v4-pro", tier: None, rate: "0.46x", context: 1_000_000, max_output: 384_000, images: false },
+    ModelSpec { id: "mobile-office-assis-flash-l20d", name: "Qwen3.8-Flash（L20D·0.05x）", upstream: "mobile-office-assis-flash-l20d", tier: None, rate: "0.05x", context: 1_000_000, max_output: 128_000, images: true },
 ];
 
 pub fn catalog_models() -> Vec<Value> {
@@ -41,7 +42,7 @@ pub fn catalog_models() -> Vec<Value> {
                 "provider": "qwen-go",
                 "supportsToolCall": true,
                 "toolCallEmulated": false,
-                "supportsImages": false,
+                "supportsImages": spec.images,
                 "supportsReasoning": true,
                 "isDefault": spec.id == "qwen-go-lite",
                 "catalogSource": "qwen_go_client_panel",
@@ -125,5 +126,8 @@ mod tests {
         assert_eq!(first["supportsReasoning"], true);
         let flash = models.iter().find(|m| m["id"] == "deepseek-v4.1-flash-1017").unwrap();
         assert_eq!(flash["maxOutputTokens"], 384_000);
+        assert_eq!(flash["supportsImages"], true);
+        let pro = models.iter().find(|m| m["id"] == "deepseek-v4-pro").unwrap();
+        assert_eq!(pro["supportsImages"], false);
     }
 }

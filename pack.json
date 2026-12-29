@@ -1,8 +1,8 @@
 {
   "id": "agent2api-wasm-qwen-go",
   "name": "千问Go",
-  "description": "千问Go!（个人助理工作台）Agent 接入：手机号短信/网页 Cookie 登录、客户端原生 OpenAI 兼容接口（1M 上下文、原生 tools/tool_calls、流式输出与 reasoning_content）、多模型与智能档位、积分与频率窗口用量查询，并支持绑定客户端 kps 只读查看福利任务与邀请进度。Cookie 不支持自动续期，失效后请重新登录或重粘。",
-  "version": "0.1.4",
+  "description": "千问Go!（个人助理工作台）Agent 接入：手机号短信/网页 Cookie 登录、客户端原生 OpenAI 兼容接口（1M 上下文、原生 tools/tool_calls、流式输出与 reasoning_content、多模态图片输入）、多模型与智能档位、积分与频率窗口用量查询，并支持绑定客户端 kps 只读查看福利任务与邀请进度。Cookie 不支持自动续期，失效后请重新登录或重粘。",
+  "version": "0.1.5",
   "protocol": 1,
   "license": "AGPL-3.0-only",
   "provider_category": "agent",

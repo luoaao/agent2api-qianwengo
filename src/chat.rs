@@ -9,7 +9,8 @@
 //! - 模型面板上下文 1,000,000 tokens，最大输出 128k/368k/384k（见 models.rs）。
 //!
 //! 因此本插件直接透传外部 `tools` 走原生 function calling，不再使用 ToolBridge 文本模拟。
-//! 图片输入暂不支持：显式返回 400，不静默丢弃。
+//! 图片输入（多模态）：透传 OpenAI `content` 数组里的 `image_url`（本地 base64 data URL 内联，
+//! 与客户端一致），上游同一接口直接识别；无上传接口、无 multipart。
 
 use agent2api_wasm_sdk::{self as sdk, http, json, sse::SseDecoder, Error, Result, Value};
 
@@ -22,25 +23,53 @@ const MAX_UPSTREAM_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_MESSAGES: usize = 2000;
 const MAX_TOOLS: usize = 256;
 
-fn content_text(content: &Value) -> Result<String> {
+fn content_value(content: &Value) -> Result<Value> {
     match content {
-        Value::Null => Ok(String::new()),
-        Value::String(s) => Ok(s.clone()),
+        Value::Null => Ok(json!("")),
+        Value::String(s) => Ok(json!(s)),
         Value::Array(parts) => {
-            let mut out = String::new();
+            let mut out: Vec<Value> = Vec::with_capacity(parts.len());
+            let mut has_image = false;
             for part in parts {
                 let kind = part["type"].as_str().unwrap_or("");
                 match kind {
                     "text" | "input_text" => {
-                        out.push_str(part["text"].as_str().unwrap_or(""));
+                        out.push(json!({ "type": "text", "text": part["text"].as_str().unwrap_or("") }));
                     }
-                    "image_url" | "image" | "input_image" => {
-                        return Err(Error::http(400, "千问Go 插件当前不支持图片输入，请去掉图片后重试").with_code("qwengo_images_unsupported"));
+                    "image_url" => {
+                        let url = part["image_url"]["url"]
+                            .as_str()
+                            .or_else(|| part["image_url"].as_str())
+                            .unwrap_or("");
+                        if url.trim().is_empty() {
+                            return Err(Error::http(400, "千问Go 图片块缺少 image_url.url").with_code("qwengo_image_invalid"));
+                        }
+                        out.push(json!({ "type": "image_url", "image_url": { "url": url } }));
+                        has_image = true;
+                    }
+                    "input_image" => {
+                        let url = part["image_url"]["url"]
+                            .as_str()
+                            .or_else(|| part["image_url"].as_str())
+                            .unwrap_or("");
+                        if url.trim().is_empty() {
+                            return Err(Error::http(400, "千问Go 图片块缺少 image_url").with_code("qwengo_image_invalid"));
+                        }
+                        out.push(json!({ "type": "image_url", "image_url": { "url": url } }));
+                        has_image = true;
                     }
                     _ => {}
                 }
             }
-            Ok(out)
+            if has_image {
+                Ok(json!(out))
+            } else {
+                let mut text = String::new();
+                for item in &out {
+                    text.push_str(item["text"].as_str().unwrap_or(""));
+                }
+                Ok(json!(text))
+            }
         }
         _ => Err(Error::http(400, "千问Go 消息 content 必须是字符串或文本块数组")),
     }
@@ -72,7 +101,7 @@ fn build_messages(messages: &Value) -> Result<Vec<Value>> {
         if row["content"].is_null() && has_tool_calls {
             item["content"] = Value::Null;
         } else {
-            item["content"] = json!(content_text(&row["content"])?);
+            item["content"] = content_value(&row["content"])?;
         }
         if let Some(tool_call_id) = row.get("tool_call_id").filter(|v| v.is_string()) {
             item["tool_call_id"] = tool_call_id.clone();
@@ -481,11 +510,37 @@ mod tests {
     }
 
     #[test]
-    fn rejects_image_content_parts_with_400() {
-        let msgs = json!([{"role": "user", "content": [{"type": "text", "text": "看图"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}]);
-        let err = build_messages(&msgs).unwrap_err();
+    fn forwards_image_content_parts() {
+        let msgs = json!([{"role": "user", "content": [
+            {"type": "text", "text": "看图"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+            {"type": "text", "text": "这啥"}
+        ]}]);
+        let out = build_messages(&msgs).unwrap();
+        let content = out[0]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 3);
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[1]["type"], "image_url");
+        assert_eq!(content[1]["image_url"]["url"], "data:image/png;base64,AAAA");
+        assert_eq!(content[2]["text"], "这啥");
+    }
+
+    #[test]
+    fn accepts_image_url_string_and_rejects_missing_url() {
+        let ok = json!([{"role": "user", "content": [{"type": "image_url", "image_url": "data:image/jpeg;base64,BBBB"}]}]);
+        let out = build_messages(&ok).unwrap();
+        assert_eq!(out[0]["content"][0]["image_url"]["url"], "data:image/jpeg;base64,BBBB");
+        let bad = json!([{"role": "user", "content": [{"type": "image_url", "image_url": {}}]}]);
+        let err = build_messages(&bad).unwrap_err();
         assert_eq!(err.status, Some(400));
-        assert_eq!(err.code.as_deref(), Some("qwengo_images_unsupported"));
+        assert_eq!(err.code.as_deref(), Some("qwengo_image_invalid"));
+    }
+
+    #[test]
+    fn plain_text_parts_stay_string() {
+        let msgs = json!([{"role": "user", "content": [{"type": "text", "text": "你好"}]}]);
+        let out = build_messages(&msgs).unwrap();
+        assert_eq!(out[0]["content"], "你好");
     }
 
     #[test]
