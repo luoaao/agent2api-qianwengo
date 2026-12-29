@@ -1,118 +1,26 @@
-//! 千问Go 对话：`POST https://chat2.qianwen.com/api/v1/chat`（标准 HTTP SSE）。
+//! 千问Go 对话：客户端原生 OpenAI 兼容接口
+//! `POST https://chat2.qianwen.com/v1/chat/completions`（纯 HTTP + Cookie）。
 //!
-//! 已实测（纯 HTTP，不带任何 `clt-acs` 或 baxia 签名头）：
-//! - 请求体必须是完整模板（`incremental_strategy:1` 等字段不能随意删，否则返回 200 空流）；
-//! - SSE 事件里 `data.messages[]` 的 `mime_type` 为：
-//!   - `signal/post` / `heart/iframe`：意图信号与心跳，忽略；
-//!   - `multi_load/iframe`：正文快照（`content` 是**累积全量文本**，`status` 为 `processing` 或 `complete`）；
-//!   - `claw/lifecycle_end`：结束标记（与最后一帧一起出现）；
-//! - 结束判定：`data.extra_info.agent_state == "finished"` 或正文帧 `status == "complete"`；
-//! - 若 SSE 流空或未给正文，轮询只读接口 `GET https://chat2-api.qianwen.com/api/v1/session/req/detail`
-//!   直到 `data.event == "complete"` / `agent_state == "finished"`，取 `response_messages` 正文与 `chat_error_msg`；
-//! - 上游不支持外部 OpenAI `tools` 原生 function calling：按官方 skill「文本工具模拟」规范接入
-//!   `sdk::tool_bridge::ToolBridge`（声明工具时注入工具协议，回包解析为标准 tool_calls 流式块；
-//!   未声明工具时显式拒绝孤立的 tool/tool_calls 历史之外按可读上下文整理；绝不静默丢弃工具定义）。
-//! - 图片输入不支持：显式返回 400，不静默忽略。
+//! 抓包实测（客户端 5.4.7.340，2026-12-29）：
+//! - 该接口原生支持 OpenAI `messages` / `tools` / `tool_calls` / `reasoning_content` 流式 SSE；
+//! - 纯 HTTP 可调用，不需要 `sign_type`/`sign`（带 `sign_type` 且改 body 会 403 `EX015`）；
+//! - 请求参数必须带非空 `ut`（有 Cookie 时任意非空字符串即可，如 `ut=abc`）；
+//! - 无线保镖头（`pctb-x-*` / `x-u-*` / `x-bx-*`）均非必需，只需双 Cookie；
+//! - 模型面板上下文 1,000,000 tokens，最大输出 128k/368k/384k（见 models.rs）。
+//!
+//! 因此本插件直接透传外部 `tools` 走原生 function calling，不再使用 ToolBridge 文本模拟。
+//! 图片输入暂不支持：显式返回 400，不静默丢弃。
 
 use agent2api_wasm_sdk::{self as sdk, http, json, sse::SseDecoder, Error, Result, Value};
 
 use super::{account, client, errors, models, util};
 
-const CHAT_TIMEOUT_MS: u64 = 240_000;
-const DETAIL_TIMEOUT_SECS: u64 = 45;
-/// 文本模拟工具与上下文总字符预算（官方规范要求的 prompt 字符预算上限）。
-pub const MAX_PROMPT_CHARS: usize = 80_000;
-const TOOL_EMPHASIS: &str = "\n\n重要：本会话已启用客户端工具桥，你就是通过这些工具工作的，不要回答『我没有工具』。需要调工具时严格只输出规定格式 JSON，不要解释、不要加代码块，也不要去执行你自身的云端工具来代替。";
-
-/// 把 OpenAI messages 整理为完整上下文文本；`tool_mode` 时输出含 tool_call_id / tool_calls 的 JSON 历史供 ToolBridge 使用。
-fn flatten_prompt(messages: &Value, tool_mode: bool) -> Result<String> {
-    let rows = messages
-        .as_array()
-        .filter(|rows| !rows.is_empty())
-        .ok_or_else(|| Error::http(400, "千问Go 请求缺少 messages"))?;
-    if rows.len() > 2000 {
-        return Err(Error::http(413, format!("千问Go 单次消息历史过长（{} 条，最多 2000 条）", rows.len())));
-    }
-    for row in rows {
-        if !row.is_object() {
-            return Err(Error::http(400, "千问Go messages 项必须是对象"));
-        }
-        let role = row["role"].as_str().unwrap_or("");
-        if !matches!(role, "system" | "developer" | "user" | "assistant" | "tool" | "function") {
-            return Err(Error::http(400, format!("千问Go 不支持的消息角色：{role}")));
-        }
-    }
-
-    if tool_mode {
-        // ToolBridge 模式：完整保留角色、tool_call_id、tool_calls 与工具返回，序列化为 JSON 对话。
-        let mut items = Vec::with_capacity(rows.len());
-        for row in rows {
-            let mut item = json!({
-                "role": row["role"].as_str().unwrap_or("user"),
-                "content": content_text(&row["content"])?,
-            });
-            if row.get("tool_call_id").is_some_and(|v| !v.is_null()) {
-                item["tool_call_id"] = row["tool_call_id"].clone();
-            }
-            if row.get("name").is_some_and(|v| v.is_string()) {
-                item["name"] = row["name"].clone();
-            }
-            if let Some(calls) = row["tool_calls"].as_array().filter(|a| !a.is_empty()) {
-                item["tool_calls"] = json!(calls);
-            }
-            items.push(item);
-        }
-        return serde_json::to_string(&items).map_err(|_| Error::http(400, "千问Go 对话历史序列化失败"));
-    }
-
-    let mut pieces: Vec<(String, String)> = Vec::with_capacity(rows.len());
-    for row in rows {
-        let raw_role = row["role"].as_str().unwrap_or("user");
-        let label = match raw_role {
-            "system" | "developer" => "系统要求",
-            "assistant" => "助手",
-            "tool" | "function" => "工具执行结果",
-            _ => "用户",
-        };
-        let mut text = content_text(&row["content"])?;
-        if let Some(calls) = row["tool_calls"].as_array().filter(|a| !a.is_empty()) {
-            text.push_str("\n[历史工具调用] ");
-            text.push_str(&Value::Array(calls.clone()).to_string());
-        }
-        if !text.trim().is_empty() {
-            pieces.push((label.to_string(), text));
-        }
-    }
-    if pieces.is_empty() {
-        return Err(Error::http(400, "千问Go 请求 messages 中没有有效文本内容"));
-    }
-    if pieces.len() == 1 {
-        return Ok(pieces[0].1.clone());
-    }
-    // 预算控制：优先保留系统要求与最近对话（预留 tool_mode 指令余量）
-    let budget = MAX_PROMPT_CHARS - 8000;
-    let mut total: usize = pieces.iter().map(|(_, t)| t.len()).sum();
-    let mut start = 0;
-    let keep_system = pieces[0].0 == "系统要求";
-    while total > budget && start + 1 < pieces.len() {
-        if keep_system && start == 0 && pieces.len() > 2 {
-            start = 1;
-            total = total.saturating_sub(pieces[1].1.len());
-            continue;
-        }
-        total = total.saturating_sub(pieces[start].1.len());
-        start += 1;
-    }
-    let mut out = String::from("请结合以下多轮对话上下文回答最后一轮用户的问题：\n\n");
-    for (label, text) in &pieces[start..] {
-        out.push('【');
-        out.push_str(label);
-        out.push_str("】\n");
-        out.push_str(text);
-        out.push_str("\n\n");
-    }
-    Ok(out)
-}
+const CHAT_TIMEOUT_MS: u64 = 600_000;
+const CLIENT_UA: &str = "OpenAI/JS 6.26.0";
+const CLIENT_QUERY: &str = "biz_id=ai_qwen&pr=qwen&fr=win&device=pc&chat_client=h5&la=zh-CN&ve=5.4.7.340&ch=pcqwen%40store_lenovo&pf=7002&bi=999&ut=abc";
+const MAX_UPSTREAM_BODY_BYTES: usize = 32 * 1024 * 1024;
+const MAX_MESSAGES: usize = 2000;
+const MAX_TOOLS: usize = 256;
 
 fn content_text(content: &Value) -> Result<String> {
     match content {
@@ -138,94 +46,141 @@ fn content_text(content: &Value) -> Result<String> {
     }
 }
 
-/// 去掉 Agent 过程话术里的 `[(turn_N)]` 内部轮次标记：优先取最后一个标记后的正文，无标记则取全文。
-pub fn clean_answer(raw: &str) -> String {
-    let s = raw.trim();
-    let mut result = s;
-    if let Some(pos) = s.rfind("[(turn_") {
-        if let Some(end_rel) = s[pos..].find(']') {
-            let after = s[pos + end_rel + 1..].trim();
-            if !after.is_empty() {
-                result = after;
-            }
-        }
+/// 把入站 OpenAI messages 规范化为客户端接口可接收的消息数组（保留原生 tool_calls / tool 角色）。
+fn build_messages(messages: &Value) -> Result<Vec<Value>> {
+    let rows = messages
+        .as_array()
+        .filter(|rows| !rows.is_empty())
+        .ok_or_else(|| Error::http(400, "千问Go 请求缺少 messages"))?;
+    if rows.len() > MAX_MESSAGES {
+        return Err(Error::http(413, format!("千问Go 单次消息历史过长（{} 条，最多 {MAX_MESSAGES} 条）", rows.len())));
     }
-    // 移除任何残留的 [(turn_X)] 标记
-    let mut cleaned = String::with_capacity(result.len());
-    let mut rest = result;
-    while let Some(pos) = rest.find("[(turn_") {
-        cleaned.push_str(&rest[..pos]);
-        if let Some(end_rel) = rest[pos..].find(']') {
-            rest = &rest[pos + end_rel + 1..];
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        if !row.is_object() {
+            return Err(Error::http(400, "千问Go messages 项必须是对象"));
+        }
+        let raw_role = row["role"].as_str().unwrap_or("");
+        let role = match raw_role {
+            "system" | "user" | "assistant" | "tool" => raw_role,
+            "developer" => "system",
+            "function" => "tool",
+            _ => return Err(Error::http(400, format!("千问Go 不支持的消息角色：{raw_role}"))),
+        };
+        let has_tool_calls = row["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty());
+        let mut item = json!({ "role": role });
+        if row["content"].is_null() && has_tool_calls {
+            item["content"] = Value::Null;
         } else {
-            rest = &rest[pos..];
-            break;
+            item["content"] = json!(content_text(&row["content"])?);
         }
+        if let Some(tool_call_id) = row.get("tool_call_id").filter(|v| v.is_string()) {
+            item["tool_call_id"] = tool_call_id.clone();
+        }
+        if let Some(name) = row.get("name").filter(|v| v.is_string()) {
+            item["name"] = name.clone();
+        }
+        if has_tool_calls {
+            item["tool_calls"] = row["tool_calls"].clone();
+        }
+        out.push(item);
     }
-    cleaned.push_str(rest);
-    cleaned.trim().to_string()
+    Ok(out)
 }
 
-fn build_upstream_body(requested_model: &str, prompt: &str) -> Result<(Value, String, String, String)> {
+fn build_upstream_body(requested_model: &str, messages: Vec<Value>, body: &Value) -> Result<Value> {
     let (model_code, model_tier) = models::resolve_model(requested_model);
-    let ts = sdk::now();
-    let nonce: String = util::random_hex(6)?.chars().take(11).collect();
-    let cookie = account::cookie_of(&sdk::account()?["secret"])?;
-    let qs = client::common_query("ai_workassist", &cookie, &nonce, ts);
-    let req_id = util::random_hex(16)?;
-    let session_id = format!("agent:main:{}", util::random_hex(16)?);
-    let topic_id = super::util::random_hex(12)?;
-    let biz_data = json!({
-        "origin_entrance": "chat_common",
-        "gen_doc_card": true,
-        "long_text_enable": true
-    })
-    .to_string();
-
-    let mut body = json!({
-        "req_id": req_id,
-        "parent_req_id": "0",
-        "messages": [{
-            "mime_type": "text/plain",
-            "content": prompt,
-            "meta_data": { "ori_query": prompt, "is_default_query": "0" },
-            "status": "complete"
-        }],
-        "scene": "chat",
-        "sub_scene": "chat",
-        "scene_param": "continue_chat",
-        "session_id": session_id,
-        "biz_id": "ai_assistant",
-        "topic_id": format!("{}{}", "qw", topic_id),
+    let mut out = json!({
         "model": model_code,
-        "from": "kkframenew_office_assistant",
-        "protocol_version": "v2",
-        "messages_merge": false,
-        "chat_client": "native",
-        "bucket": {},
-        "chat_entry": "home",
-        "chat_mode": "office_assistant",
-        "client_tm": ts.to_string(),
-        "debug": "",
-        "display_ext": "",
-        "incremental_strategy": 1,
-        "intent_scene": "",
-        "is_nu": "0",
-        "new_install": "0",
-        "session_type": Value::Null,
-        "timestamp": ts,
-        "transfer_memory_info": "",
-        "deep_search": 0,
-        "ai_tool_scene": "",
-        "temporary": false,
-        "biz_data": biz_data,
-        "session_scene": "office_assistant",
-        "params_extra": { "supports_cowork": "true" }
+        "messages": messages,
+        "stream": true,
+        "stream_options": { "include_usage": true },
+        "store": false,
+        "enable_thinking": body["enable_thinking"].as_bool().unwrap_or(false),
+        "session_id": util::uuid_v4()?,
+        "query_id": format!("workbench_{}", util::random_hex(16)?),
+        "job_id": "",
+        "task_id": "",
+        "scene": "chat",
+        "pr": "qwen",
+        "fr": "win",
+        "ext": { "query_index": 1 },
+        "request_id": util::uuid_v4()?,
+        "turn_id": "1"
     });
     if let Some(tier) = model_tier {
-        body["model_tier"] = json!(tier);
+        out["model_tier"] = json!(tier);
     }
-    Ok((body, qs, session_id, req_id))
+    if let Some(tools) = body.get("tools").filter(|v| !v.is_null()) {
+        let rows = tools.as_array().ok_or_else(|| Error::http(400, "千问Go tools 必须是数组"))?;
+        if rows.len() > MAX_TOOLS {
+            return Err(Error::http(400, format!("千问Go tools 最多 {MAX_TOOLS} 个")));
+        }
+        if !rows.is_empty() {
+            out["tools"] = tools.clone();
+        }
+    }
+    if let Some(choice) = body.get("tool_choice").filter(|v| !v.is_null()) {
+        out["tool_choice"] = choice.clone();
+    }
+    if let Some(parallel) = body.get("parallel_tool_calls").filter(|v| v.is_boolean()) {
+        out["parallel_tool_calls"] = parallel.clone();
+    }
+    for key in ["max_tokens", "max_completion_tokens", "temperature", "top_p", "stop", "reasoning_effort"] {
+        if let Some(value) = body.get(key).filter(|v| !v.is_null()) {
+            out[key] = value.clone();
+        }
+    }
+    Ok(out)
+}
+
+fn chunk_error(value: &Value) -> Option<Error> {
+    if value.get("error").is_some_and(|error| !error.is_null()) {
+        return Some(errors::http_error(502, value));
+    }
+    if value.get("success").is_some_and(|v| v == &Value::Bool(false)) {
+        return Some(errors::http_error(502, value));
+    }
+    let code = value.get("error_code").or_else(|| value.get("err_code")).or_else(|| value.get("errorCode"));
+    let nonzero = match code {
+        Some(Value::Number(number)) => number.as_i64() != Some(0),
+        Some(Value::String(text)) => !text.is_empty() && text != "0",
+        _ => false,
+    };
+    if nonzero {
+        return Some(errors::http_error(502, value));
+    }
+    None
+}
+
+fn extract_delta(choice: &Value) -> Option<Value> {
+    let delta = choice.get("delta")?.as_object()?;
+    let mut out = serde_json::Map::new();
+    if let Some(role) = delta.get("role").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        out.insert("role".into(), json!(role));
+    }
+    if let Some(content) = delta.get("content").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        out.insert("content".into(), json!(content));
+    }
+    if let Some(reasoning) = delta.get("reasoning_content").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        out.insert("reasoning_content".into(), json!(reasoning));
+    }
+    if let Some(calls) = delta.get("tool_calls").and_then(|v| v.as_array()).filter(|rows| !rows.is_empty()) {
+        let mut normalized = Vec::with_capacity(calls.len());
+        for (index, call) in calls.iter().enumerate() {
+            let mut item = call.clone();
+            if item.is_object() && item.get("index").is_none() {
+                item["index"] = json!(index);
+            }
+            normalized.push(item);
+        }
+        out.insert("tool_calls".into(), Value::Array(normalized));
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(Value::Object(out))
+    }
 }
 
 struct StreamOut {
@@ -233,6 +188,9 @@ struct StreamOut {
     created: i64,
     model: String,
     started: bool,
+    role_sent: bool,
+    meaningful: bool,
+    usage: Option<Value>,
 }
 
 impl StreamOut {
@@ -242,116 +200,210 @@ impl StreamOut {
             created: sdk::now() / 1000,
             model: model.to_string(),
             started: false,
+            role_sent: false,
+            meaningful: false,
+            usage: None,
         }
     }
-    fn emit(&mut self, delta: Value, finish: Option<&str>) -> Result<()> {
+
+    fn emit(&mut self, mut delta: Value, finish: Option<&str>) -> Result<()> {
         if !self.started {
             sdk::stream_head(200)?;
             self.started = true;
         }
-        let chunk = json!({
+        if !self.role_sent {
+            if let Some(object) = delta.as_object_mut() {
+                if !object.contains_key("role") {
+                    object.insert("role".into(), json!("assistant"));
+                }
+                self.role_sent = true;
+            } else {
+                delta = json!({ "role": "assistant" });
+                self.role_sent = true;
+            }
+        }
+        let mut chunk = json!({
             "id": self.id,
             "object": "chat.completion.chunk",
             "created": self.created,
             "model": self.model,
             "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }]
         });
+        if finish.is_some() {
+            if let Some(usage) = self.usage.take() {
+                chunk["usage"] = usage;
+            }
+        }
         sdk::stream_event(&chunk)
     }
+
+    fn emit_usage_only(&mut self) -> Result<()> {
+        if let Some(usage) = self.usage.take() {
+            if !self.started {
+                sdk::stream_head(200)?;
+                self.started = true;
+            }
+            let chunk = json!({
+                "id": self.id,
+                "object": "chat.completion.chunk",
+                "created": self.created,
+                "model": self.model,
+                "choices": [],
+                "usage": usage
+            });
+            sdk::stream_event(&chunk)?;
+        }
+        Ok(())
+    }
 }
 
-fn emit_text_as_stream(model: &str, text: &str) -> Result<()> {
-    let mut out = StreamOut::new(model);
-    out.emit(json!({ "role": "assistant", "content": "" }), None)?;
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let end = (i + 32).min(chars.len());
-        let piece: String = chars[i..end].iter().collect();
-        out.emit(json!({ "content": piece }), None)?;
-        i = end;
+fn handle_event(data: &str, out: &mut StreamOut, finished: &mut bool, done: &mut bool) -> Result<()> {
+    let trimmed = data.trim();
+    if trimmed.is_empty() {
+        return Ok(());
     }
-    out.emit(json!({}), Some("stop"))?;
-    sdk::stream_bytes(b"data: [DONE]\n\n")?;
+    if trimmed == "[DONE]" {
+        *done = true;
+        return Ok(());
+    }
+    for line in trimmed.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let value: Value = serde_json::from_str(line)
+            .map_err(|_| Error::http(502, "千问Go 流式事件不是有效 JSON"))?;
+        if let Some(error) = chunk_error(&value) {
+            return Err(error);
+        }
+        if let Some(usage) = value.get("usage").filter(|u| u.is_object()) {
+            out.usage = Some(usage.clone());
+        }
+        let Some(choices) = value.get("choices").and_then(|v| v.as_array()) else { continue; };
+        if choices.is_empty() {
+            if *finished {
+                out.emit_usage_only()?;
+            }
+            continue;
+        }
+        for choice in choices {
+            if let Some(delta) = extract_delta(choice) {
+                let meaningful = delta.get("content").is_some()
+                    || delta.get("reasoning_content").is_some()
+                    || delta.get("tool_calls").is_some();
+                if meaningful {
+                    out.meaningful = true;
+                }
+                out.emit(delta, None)?;
+            }
+            let finish = choice
+                .get("finish_reason")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty() && *s != "null");
+            if let Some(reason) = finish {
+                if !*finished {
+                    out.emit(json!({}), Some(reason))?;
+                    *finished = true;
+                }
+            }
+        }
+    }
     Ok(())
 }
 
-fn emit_tool_bridge_stream(model: &str, text: &str, bridge: &sdk::tool_bridge::ToolBridge) -> Result<()> {
-    let mut message = bridge.message(text)?;
-    let reason = if message["tool_calls"].as_array().is_some_and(|a| !a.is_empty()) {
-        if let Some(calls) = message["tool_calls"].as_array_mut() {
+fn emit_json_completion(value: &Value, out: &mut StreamOut) -> Result<()> {
+    if let Some(error) = chunk_error(value) {
+        return Err(error);
+    }
+    if let Some(usage) = value.get("usage").filter(|u| u.is_object()) {
+        out.usage = Some(usage.clone());
+    }
+    let choices = value
+        .get("choices")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| Error::http(502, "千问Go 响应缺少 choices"))?;
+    for choice in choices {
+        let mut delta = if choice["message"].is_object() {
+            choice["message"].clone()
+        } else if choice["delta"].is_object() {
+            choice["delta"].clone()
+        } else {
+            continue;
+        };
+        if let Some(calls) = delta["tool_calls"].as_array_mut() {
             for (index, call) in calls.iter_mut().enumerate() {
-                call["index"] = json!(index);
+                if call.is_object() && call.get("index").is_none() {
+                    call["index"] = json!(index);
+                }
             }
         }
-        "tool_calls"
-    } else {
-        "stop"
-    };
-    if message.get("role").is_none() {
-        message["role"] = json!("assistant");
+        let meaningful = delta.get("content").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty())
+            || delta.get("reasoning_content").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty())
+            || delta["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty());
+        if meaningful {
+            out.meaningful = true;
+        }
+        out.emit(delta, None)?;
+        let finish = choice
+            .get("finish_reason")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty() && *s != "null")
+            .unwrap_or("stop");
+        out.emit(json!({}), Some(finish))?;
     }
-    let mut out = StreamOut::new(model);
-    out.emit(message, None)?;
-    out.emit(json!({}), Some(reason))?;
+    out.emit_usage_only()?;
     sdk::stream_bytes(b"data: [DONE]\n\n")?;
     Ok(())
 }
 
-fn poll_detail_fallback(cookie: &str, xsrf: &str, session_id: &str, req_id: &str) -> Result<String> {
-    let extra_q = format!(
-        "&session_id={}&req_id={}",
-        util::url_encode(session_id),
-        util::url_encode(req_id)
-    );
-    for _ in 0..22 {
-        let url = format!(
-            "{}/api/v1/session/req/detail?{}{}",
-            client::CHAT2_API_ORIGIN,
-            client::common_query("ai_workassist", cookie, "detailpoll", sdk::now()),
-            extra_q
-        );
-        match client::get_json(cookie, xsrf, &url, 20_000, "查询千问Go 结果详情") {
-            Ok(payload) => {
-                let data = &payload["data"];
-                let ei = &data["extra_info"];
-                let done = data["event"].as_str() == Some("complete")
-                    || ei["agent_state"].as_str() == Some("finished")
-                    || (data["response_messages"].as_array().is_some_and(|arr| !arr.is_empty()
-                        && arr.iter().all(|m| m["status"].as_str() == Some("complete"))));
-                if done {
-                    let err_code = data["chat_error_code"].as_str().unwrap_or("0").to_string();
-                    let err_msg = data["chat_error_msg"].as_str().unwrap_or("").trim().to_string();
-                    if (err_code != "0" && !err_code.is_empty()) || !err_msg.is_empty() {
-                        return Err(errors::http_error(400, &json!({ "error_msg": if err_msg.is_empty() { format!("code {err_code}") } else { err_msg } })));
-                    }
-                    let mut out = String::new();
-                    if let Some(rows) = data["response_messages"].as_array() {
-                        for m in rows {
-                            if m["mime_type"].as_str() == Some("multi_load/iframe") || m["content"].is_string() {
-                                if let Some(c) = m["content"].as_str().filter(|s| !s.trim().is_empty()) {
-                                    if !out.is_empty() { out.push_str("\n\n"); }
-                                    out.push_str(c);
-                                }
-                            }
-                        }
-                    }
-                    let cleaned = clean_answer(&out);
-                    if !cleaned.is_empty() {
-                        return Ok(cleaned);
-                    }
-                    return Err(Error::http(502, "千问Go 任务已完成但未返回文本内容（可能是纯文件/卡片任务）").with_code("qwengo_empty_result"));
-                }
-            }
-            Err(e) => {
-                if account::is_auth_error(&e) {
-                    return Err(e);
-                }
+fn consume_response(mut response: http::Response, out: &mut StreamOut) -> Result<()> {
+    let content_type = response.headers["content-type"].as_str().unwrap_or("").to_ascii_lowercase();
+    if content_type.contains("application/json") {
+        let bytes = response.bytes(8 * 1024 * 1024)?;
+        let value: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| Error::http(502, "千问Go 返回的不是合法 JSON"))?;
+        return emit_json_completion(&value, out);
+    }
+    if content_type.contains("text/html") {
+        return Err(Error::http(502, "千问Go 返回了网页而不是模型回答"));
+    }
+    let mut decoder = SseDecoder::default();
+    let mut finished = false;
+    let mut done = false;
+    while let Some(bytes) = response.read()? {
+        for data in decoder.push(&bytes)? {
+            handle_event(&data, out, &mut finished, &mut done)?;
+            if done {
+                break;
             }
         }
-        sdk::sleep(2000)?;
+        if done {
+            break;
+        }
     }
-    Err(Error::http(504, format!("千问Go 结果查询超过 {DETAIL_TIMEOUT_SECS} 秒未完成，请稍后再试")).with_code("qwengo_detail_timeout"))
+    if !done {
+        for data in decoder.push(b"\n\n")? {
+            handle_event(&data, out, &mut finished, &mut done)?;
+            if done {
+                break;
+            }
+        }
+    }
+    if !out.meaningful {
+        return Err(Error::http(502, "千问Go 未返回文本或工具调用内容").with_code("qwengo_empty_result"));
+    }
+    if !finished {
+        out.emit(json!({}), Some("stop"))?;
+    }
+    out.emit_usage_only()?;
+    sdk::stream_bytes(b"data: [DONE]\n\n")?;
+    Ok(())
+}
+
+fn finalize_error(mut error: Error, cookie: &str) -> Error {
+    if account::is_auth_error(&error) {
+        error.status = Some(401);
+        error.code = Some("qwengo_token_expired".to_string());
+        error.message = format!("{}（千问 Cookie 已失效，请重新短信登录或更新 Cookie）", error.message);
+    }
+    error.message = error.message.replace(cookie, "[凭据已隐藏]");
+    error
 }
 
 pub fn forward(mut params: Value) -> Result<()> {
@@ -360,130 +412,49 @@ pub fn forward(mut params: Value) -> Result<()> {
     if !body.is_object() {
         return Err(Error::http(400, "千问Go 请求体必须是 JSON 对象"));
     }
-    // ToolBridge 文本工具模拟：校验并解析 tools / tool_choice（最多 256 个 function 工具）
-    let bridge = sdk::tool_bridge::ToolBridge::new(&body)?;
     let requested_model = wire_model
         .or_else(|| body["model"].as_str().map(str::to_string))
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| Error::http(400, "千问Go 请求缺少模型 model"))?;
-    let history_text = flatten_prompt(&body["messages"], bridge.active())?;
-    let prompt = if bridge.active() {
-        format!("{}{}\n\n以下为完整客户端对话历史（JSON）：\n{}", bridge.instruction(), TOOL_EMPHASIS, history_text)
-    } else {
-        history_text
-    };
-    let prompt_chars = prompt.chars().count();
-    if prompt_chars > MAX_PROMPT_CHARS {
+    let messages = build_messages(&body["messages"])?;
+    let upstream_body = build_upstream_body(&requested_model, messages, &body)?;
+    let serialized_len = upstream_body.to_string().len();
+    if serialized_len > MAX_UPSTREAM_BODY_BYTES {
         return Err(Error::http(
-            400,
-            format!("千问Go 单次上下文超出字符预算（{prompt_chars} 字符，上限 {MAX_PROMPT_CHARS} 字符，含工具声明），请缩短上下文或减少工具数量"),
+            413,
+            format!("千问Go 请求体过大（{serialized_len} 字节，上限 {MAX_UPSTREAM_BODY_BYTES} 字节），请缩短上下文"),
         )
         .with_code("qwengo_prompt_budget_exceeded"));
     }
 
     let record = sdk::account()?;
-    let secret = &record["secret"];
-    let cookie = account::cookie_of(secret)?;
-    let xsrf = account::xsrf_of_secret(secret);
-
-    let (body_json, qs, session_id, req_id) = build_upstream_body(&requested_model, &prompt)?;
-    let url = format!("{}/api/v1/chat?{qs}", client::CHAT2_ORIGIN);
-    let mut headers = client::base_headers(&cookie, &xsrf);
-    headers["Content-Type"] = json!("application/json");
-    headers["Accept"] = json!("application/json, text/event-stream, text/plain, */*");
-    headers["prod_id"] = json!("tongyi");
-
-    let result = (|| -> Result<String> {
-        let mut response = http::open_timeout("POST", &url, headers, Some(&body_json), CHAT_TIMEOUT_MS)?;
-        if !(200..300).contains(&response.status) {
-            let status = response.status;
-            let bytes = response.bytes(4 * 1024 * 1024)?;
-            return Err(errors::from_bytes(status, &bytes));
-        }
-        let ct = response.headers["content-type"].as_str().unwrap_or("").to_ascii_lowercase();
-        let mut last_text = String::new();
-        let mut finished = false;
-
-        if ct.contains("application/json") {
-            let bytes = response.bytes(4 * 1024 * 1024)?;
-            return Err(errors::from_bytes(502, &bytes));
-        }
-
-        let start = sdk::now();
-        let mut decoder = SseDecoder::default();
-        let handle_event = |data: &str, last_text: &mut String, finished: &mut bool| -> Result<()> {
-            let trimmed = data.trim();
-            if trimmed.is_empty() || trimmed == "[DONE]" {
-                return Ok(());
+    let cookie = account::cookie_of(&record["secret"])?;
+    let url = format!("{}/v1/chat/completions?{CLIENT_QUERY}", client::CHAT2_ORIGIN);
+    let headers = json!({
+        "Content-Type": "application/json",
+        "Accept": "text/event-stream",
+        "User-Agent": CLIENT_UA,
+        "Cookie": cookie
+    });
+    let response = match http::open_timeout("POST", &url, headers, Some(&upstream_body), CHAT_TIMEOUT_MS) {
+        Ok(response) => response,
+        Err(error) => return Err(finalize_error(error, &cookie)),
+    };
+    if !(200..300).contains(&response.status) {
+        let status = response.status;
+        let bytes = response.bytes(4 * 1024 * 1024)?;
+        let error = errors::from_bytes(status, &bytes);
+        return Err(finalize_error(error, &cookie));
+    }
+    let mut out = StreamOut::new(&requested_model);
+    match consume_response(response, &mut out) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let error = finalize_error(error, &cookie);
+            if out.started {
+                sdk::stream_event(&errors::event(&error))?;
             }
-            for sub in trimmed.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                let Ok(value) = serde_json::from_str::<Value>(sub) else { continue; };
-                let err_code = value.get("err_code").or_else(|| value.get("error_code"));
-                if let Some(ec) = err_code {
-                    let is_err = match ec { Value::Number(n) => n.as_i64() != Some(0), Value::String(s) => s != "0" && !s.is_empty(), _ => false };
-                    if is_err {
-                        return Err(errors::http_error(502, &value));
-                    }
-                }
-                let data_obj = &value["data"];
-                let agent_state = data_obj["extra_info"]["agent_state"].as_str().unwrap_or("");
-                if agent_state == "finished" {
-                    *finished = true;
-                }
-                if let Some(msgs) = data_obj["messages"].as_array() {
-                    for m in msgs {
-                        if m["mime_type"].as_str() == Some("multi_load/iframe") {
-                            if let Some(c) = m["content"].as_str().filter(|s| !s.is_empty()) {
-                                *last_text = c.to_string();
-                                if m["status"].as_str() == Some("complete") {
-                                    *finished = true;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Ok(())
-        };
-
-        while !finished && sdk::now().saturating_sub(start) < (CHAT_TIMEOUT_MS as i64) {
-            match response.read() {
-                Ok(Some(bytes)) => {
-                    for d in decoder.push(&bytes)? {
-                        handle_event(&d, &mut last_text, &mut finished)?;
-                    }
-                }
-                Ok(None) => break,
-                Err(e) => {
-                    if last_text.is_empty() {
-                        return Err(e);
-                    }
-                    break;
-                }
-            }
-        }
-        for d in decoder.push(b"\n\n")? {
-            handle_event(&d, &mut last_text, &mut finished)?;
-        }
-        if finished && !last_text.trim().is_empty() {
-            return Ok(clean_answer(&last_text));
-        }
-        // SSE 空或未完成 → 详情接口兜底
-        poll_detail_fallback(&cookie, &xsrf, &session_id, &req_id)
-    })();
-
-    match result {
-        Ok(final_text) if !final_text.trim().is_empty() && bridge.active() => emit_tool_bridge_stream(&requested_model, &final_text, &bridge),
-        Ok(final_text) if !final_text.trim().is_empty() => emit_text_as_stream(&requested_model, &final_text),
-        Ok(_) => Err(Error::http(502, "千问Go 未返回文本答案").with_code("qwengo_empty_result")),
-        Err(mut e) => {
-            if account::is_auth_error(&e) {
-                e.status = Some(401);
-                e.code = Some("qwengo_token_expired".to_string());
-                e.message = format!("{}（千问 Cookie 已失效，请重新短信登录或更新 Cookie）", e.message);
-            }
-            e.message = e.message.replace(&cookie, "[凭据已隐藏]");
-            Err(e)
+            Err(error)
         }
     }
 }
@@ -493,23 +464,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clean_turn_markers_and_prefix() {
-        assert_eq!(clean_answer("收到，为你准备。[(turn_1)]杭州很美。"), "杭州很美。");
-        assert_eq!(clean_answer("秋是风凉叶落。"), "秋是风凉叶落。");
-        assert_eq!(clean_answer("plain [(turn_2)] 最后答案"), "最后答案");
+    fn build_messages_preserves_native_tool_roles() {
+        let messages = json!([
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": [{"type": "text", "text": "查天气"}]},
+            {"role": "assistant", "content": null, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "w", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "晴"}
+        ]);
+        let out = build_messages(&messages).unwrap();
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[1]["content"], "查天气");
+        assert_eq!(out[2]["content"], Value::Null);
+        assert_eq!(out[2]["tool_calls"][0]["id"], "c1");
+        assert_eq!(out[3]["role"], "tool");
+        assert_eq!(out[3]["tool_call_id"], "c1");
     }
 
     #[test]
-    fn flatten_plain_and_tool_modes() {
-        assert!(flatten_prompt(&json!([{"role":"user","content":"你好"}]), false).unwrap().contains("你好"));
-        let multi = json!([
-            {"role":"user","content":"查天气"},
-            {"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"w","arguments":"{}"}}]},
-            {"role":"tool","tool_call_id":"c1","content":"晴"}
-        ]);
-        let t = flatten_prompt(&multi, true).unwrap();
-        assert!(t.contains("tool_call_id") && t.contains("晴"));
-        let plain = flatten_prompt(&multi, false).unwrap();
-        assert!(plain.contains("工具执行结果"));
+    fn rejects_image_content_parts_with_400() {
+        let msgs = json!([{"role": "user", "content": [{"type": "text", "text": "看图"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}]);
+        let err = build_messages(&msgs).unwrap_err();
+        assert_eq!(err.status, Some(400));
+        assert_eq!(err.code.as_deref(), Some("qwengo_images_unsupported"));
+    }
+
+    #[test]
+    fn extracts_reasoning_and_tool_calls() {
+        let choice = json!({
+            "index": 0,
+            "delta": {
+                "reasoning_content": "想一想",
+                "content": "你好",
+                "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "CurrentTime", "arguments": "{}"}}]
+            },
+            "finish_reason": "null"
+        });
+        let delta = extract_delta(&choice).unwrap();
+        assert_eq!(delta["reasoning_content"], "想一想");
+        assert_eq!(delta["content"], "你好");
+        assert_eq!(delta["tool_calls"][0]["index"], 0);
+        assert_eq!(delta["tool_calls"][0]["function"]["name"], "CurrentTime");
+    }
+
+    #[test]
+    fn detects_error_chunks_but_not_success_msg() {
+        let ok = json!({"error_code": 0, "error_msg": "request process success!"});
+        assert!(chunk_error(&ok).is_none());
+        let bad = json!({"error_code": 500, "error_msg": "模型服务繁忙"});
+        assert!(chunk_error(&bad).is_some());
+        let bad2 = json!({"error": {"message": "bad request"}});
+        assert!(chunk_error(&bad2).is_some());
     }
 }

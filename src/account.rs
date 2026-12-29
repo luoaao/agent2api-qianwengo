@@ -167,8 +167,65 @@ pub fn validate_secret(secret: &Value) -> Result<Value> {
     Ok(out)
 }
 
-pub fn from_cookie_input(raw_cookie: &str, phone: &str, name_hint: &str) -> Result<Value> {
-    let secret = build_secret(raw_cookie, phone, name_hint)?;
+
+/// 把可选的 kps 输入（支持直接粘贴 kps 字符串、完整活动链接或 query 串里的 kps= 值）写入 secret。
+pub fn attach_kps(mut secret: Value, raw_kps: &str) -> Value {
+    let trimmed = raw_kps.trim();
+    if trimmed.is_empty() {
+        return secret;
+    }
+    let mut extracted = String::new();
+    // 从 URL 或查询串里找独立的 kps= 参数（排除 kps_wg=）
+    let bytes = trimmed.as_bytes();
+    for (i, _) in bytes.iter().enumerate() {
+        if trimmed[i..].starts_with("kps=") {
+            let prev_ok = i == 0 || matches!(bytes[i - 1], b'?' | b'&' | b' ' | b'"' | b'\'');
+            if prev_ok {
+                let rest = &trimmed[i + 4..];
+                let end = rest.find(|ch: char| ch == '&' || ch == '"' || ch == '\'' || ch.is_whitespace()).unwrap_or(rest.len());
+                extracted = percent_decode(&rest[..end]);
+                break;
+            }
+        }
+    }
+    if extracted.is_empty() && !trimmed.contains("kps=") && !trimmed.contains(' ') && trimmed.len() >= 30 {
+        extracted = trimmed.to_string();
+    }
+    if !extracted.is_empty() {
+        secret["kps"] = json!(extracted);
+    }
+    secret
+}
+
+fn percent_decode(s: &str) -> String {
+    let mut out = Vec::with_capacity(s.len());
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex_val(b[i + 1]), hex_val(b[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        if b[i] == b'+' { out.push(b' '); } else { out.push(b[i]); }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}
+
+pub fn from_cookie_input(raw_cookie: &str, phone: &str, name_hint: &str, kps_raw: &str) -> Result<Value> {
+    let secret = attach_kps(build_secret(raw_cookie, phone, name_hint)?, kps_raw);
     let checked = validate_secret(&secret)?;
     account_result(checked)
 }
@@ -191,7 +248,7 @@ pub fn normalize(params: &Value) -> Result<Value> {
             if cookie.is_empty() {
                 return Err(Error::http(400, "请粘贴千问网页 Cookie（需包含 tongyi_sso_ticket 与 tongyi_sso_ticket_hash）"));
             }
-            from_cookie_input(&cookie, "", &text(inputs, &["name"]))
+            from_cookie_input(&cookie, "", &text(inputs, &["name"]), &text(inputs, &["kps"]))
         }
         Some("file_text") => {
             let raw = source["content"].as_str().unwrap_or("").trim();
@@ -201,9 +258,9 @@ pub fn normalize(params: &Value) -> Result<Value> {
             if raw.starts_with('{') {
                 let value: Value = serde_json::from_str(raw).map_err(|_| Error::http(400, "凭据 JSON 解析失败"))?;
                 let cookie = text(&value, &["cookie"]);
-                from_cookie_input(&cookie, &text(&value, &["phone"]), &name_in)
+                from_cookie_input(&cookie, &text(&value, &["phone"]), &name_in, &text(&value, &["kps"]))
             } else {
-                from_cookie_input(raw, "", &name_in)
+                from_cookie_input(raw, "", &name_in,"")
             }
         }
         _ => Err(Error::http(400, "请使用手机号短信登录，或粘贴网页 Cookie 登录")),
@@ -226,4 +283,21 @@ pub fn expiring(_params: &Value) -> Result<bool> {
 
 pub fn is_auth_error(error: &Error) -> bool {
     error.status == Some(401) || error.code.as_deref() == Some("qwengo_token_expired") || errors::classify(200, &json!({"message": error.message}))["kind"] == "token_expired"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn attaches_kps_from_url_and_raw() {
+        let s1 = attach_kps(json!({}), "https://b.qianwen.com/apps/x/routes/home?appId=1&kps=O%2Fe2Le%3Dabc&ut=xx");
+        assert_eq!(s1["kps"].as_str(), Some("O/e2Le=abc"));
+        let s2 = attach_kps(json!({}), "RawKpsValue_123456789012345678901234567890");
+        assert_eq!(s2["kps"].as_str(), Some("RawKpsValue_123456789012345678901234567890"));
+        let s3 = attach_kps(json!({}), "");
+        assert!(s3.get("kps").is_none());
+        let s4 = attach_kps(json!({}), "O/eYQfgVIM+12Q8Ym/12345678901234567890123456789012345678901234567890=");
+        assert_eq!(s4["kps"].as_str().unwrap(), "O/eYQfgVIM+12Q8Ym/12345678901234567890123456789012345678901234567890=");
+    }
+
 }

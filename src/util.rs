@@ -97,6 +97,29 @@ pub fn utdid_for(cookie: &str) -> String {
     )
 }
 
+/// 生成标准 UUID v4（客户端原生接口的 session_id / request_id 使用）。
+pub fn uuid_v4() -> Result<String> {
+    use base64::Engine;
+    let value = sdk::host("random.bytes", json!({ "length": 16 }))?;
+    let mut bytes = base64::engine::general_purpose::STANDARD
+        .decode(value.as_str().unwrap_or(""))
+        .map_err(|_| Error::http(502, "主程序随机数返回格式异常"))?;
+    if bytes.len() != 16 {
+        return Err(Error::http(502, "主程序随机数字节数异常"));
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

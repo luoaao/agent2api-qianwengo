@@ -13,13 +13,13 @@ use agent2api_wasm_sdk::{
 
 use super::{account, client, login_state as state, util};
 
-fn field(key: &str, label: &str, secret: bool) -> Field {
+fn field(key: &str, label: &str, secret: bool, optional: bool) -> Field {
     Field {
         key: key.into(),
         label: label.into(),
         kind: "text".into(),
         secret,
-        optional: false,
+        optional,
         options: Vec::new(),
     }
 }
@@ -35,7 +35,7 @@ fn interaction(value: &Value) -> Interaction {
             id: step,
             title: "输入千问Go 短信验证码".into(),
             message: retry.map(|r| format!("{r}\n{base}")).unwrap_or(base),
-            fields: vec![field("code", "6 位短信验证码", false)],
+            fields: vec![field("code", "6 位短信验证码", false, false), field("kps", "客户端 kps（可选，可粘贴 kps 或含 kps 链接，用于福利进度查询）", false, true)],
             captcha: None,
         }
     } else {
@@ -44,7 +44,7 @@ fn interaction(value: &Value) -> Interaction {
             id: step,
             title: "手机号登录 / 注册千问Go".into(),
             message: retry.map(|r| format!("{r}\n{base}")).unwrap_or_else(|| base.to_string()),
-            fields: vec![field("phone", "手机号", false)],
+            fields: vec![field("phone", "手机号", false, false)],
             captcha: None,
         }
     }
@@ -76,7 +76,8 @@ pub fn methods(locale: &str) -> Value {
                 "label": if english { "Paste web Cookie" } else { "粘贴网页 Cookie" },
                 "prompts": [
                     { "key": "cookie", "type": "text", "label": "Cookie（含 tongyi_sso_ticket 和 tongyi_sso_ticket_hash）", "secret": true, "placeholder": "tongyi_sso_ticket=...; tongyi_sso_ticket_hash=..." },
-                    { "key": "name", "type": "text", "label": "备注名（可选）", "secret": false, "optional": true }
+                    { "key": "name", "type": "text", "label": "备注名（可选）", "secret": false, "optional": true },
+                    { "key": "kps", "type": "text", "label": "客户端 kps（可选，可粘贴 kps 或含 kps 链接，用于福利进度查询）", "secret": false, "optional": true }
                 ],
                 "instructions": if english {
                     "Log in at qianwen.com, open F12 → Network → any qianwen.com request → copy the full Cookie header (must contain tongyi_sso_ticket and tongyi_sso_ticket_hash)."
@@ -247,7 +248,7 @@ fn submit_code(flow: &str, params: &Value, previous: &sdk::state::Snapshot) -> R
         return pending_with_retry(flow, previous, previous.value.clone(), &format!("登录未成功：{msg}（验证码有误可直接重新填写，过期请重新发起登录）"));
     }
     let cookie_str = util::cookie_header(&cookie_map);
-    let secret = account::build_secret(&cookie_str, &phone, "")?;
+    let secret = account::attach_kps(account::build_secret(&cookie_str, &phone, "")?, params["inputs"]["kps"].as_str().unwrap_or(""));
     // 用只读会员信息接口在线校验并取回稳定 userId。
     let secret = account::validate_secret(&secret)?;
     let normalized = account::account_result(secret)?;

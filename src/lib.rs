@@ -1,9 +1,10 @@
 //! 千问Go（qianwen.com「千问Go!」个人助理云端工作台）提供商插件。
 //!
 //! - 登录：手机号 + 短信验证码（`login.interaction.v1` 窗口内纯 HTTP 完成）或粘贴网页 Cookie（`login.forms.v1`）。
-//! - 对话：`POST https://chat2.qianwen.com/api/v1/chat`（标准 SSE；只需 `tongyi_sso_ticket` + `tongyi_sso_ticket_hash`）。
+//! - 对话：`POST https://chat2.qianwen.com/v1/chat/completions`（客户端原生 OpenAI 兼容 SSE；只需双 Cookie + 非空 `ut` 参数，无需 sign_type/sign/无线保镖头）。
+//! - 原生工具调用：直接透传 OpenAI `tools`，解析 `delta.tool_calls`（1M 上下文，不再使用 ToolBridge 文本模拟）；图片输入暂不支持（显式返回 400 不静默丢弃）。
 //! - 用量：`GET https://member.qianwen.com/api/entitlement/credits/query`（积分余额 + 5H/每周频率窗口）。
-//! - 不支持外部 function calling（tools）与图片输入：显式返回 400，不静默丢弃。
+//! - 福利进度：只读查询 `claim.status`（客户端 kps 鉴权），不伪造原生签名做写操作。
 
 mod account;
 mod chat;
@@ -13,6 +14,7 @@ mod login;
 mod login_state;
 mod models;
 mod usage;
+mod welfare;
 mod util;
 
 use agent2api_wasm_sdk::{self as sdk, json, Error, Result, Value};
@@ -32,7 +34,7 @@ fn metadata() -> Value {
             "model_refresh": true,
             "usage": true,
             "checkin": false,
-            "claims": false,
+            "claims": true,
             "web_login": false,
             "sse_model_rewrite": true,
             "sse_strip_newline_chunks": false,
@@ -59,11 +61,19 @@ fn metadata() -> Value {
         ],
         "account_features": {
             "usage": true,
+            "claim": true,
             "credit_detail": false,
             "identifier": ["userId"],
             "long_lived": true
         },
-        "default_models": []
+        "default_models": [],
+        "checkin": {
+            "description": "千问Go 福利任务与邀请进度只读查询（需绑定客户端 kps）；签到与领取需官方客户端原生签名，请在官方客户端活动页手动完成",
+            "daily": false,
+            "modes": [],
+            "onboarding": false,
+            "plans": false
+        }
     });
     attach(
         meta,
@@ -89,6 +99,10 @@ fn handle(method: &str, params: Value) -> Result<Value> {
         "admin.action" if params["action"] == "auth.methods" => Ok(login::methods(
             params["payload"]["locale"].as_str().unwrap_or("zh-CN"),
         )),
+        "admin.action" if {
+            let a = params["action"].as_str().or_else(|| params["payload"]["action"].as_str()).unwrap_or("");
+            a == "activity.status" || a == "claim.status" || a == "activity.query"
+        } => welfare::status(&params),
         "login.start" => login::start(&params),
         "login.submit" => login::submit(&params),
         "login.poll" => login::poll(&params),
@@ -105,6 +119,8 @@ fn handle(method: &str, params: Value) -> Result<Value> {
         "models.list" => models::list(&params),
         "models.refresh" => models::refresh(&params),
         "usage.query" => usage::query(),
+        "claim.status" => welfare::status(&params),
+        "claim" | "claim.claim" => Ok(welfare::claim()),
         "conversation" => {
             chat::forward(params)?;
             Ok(Value::Null)

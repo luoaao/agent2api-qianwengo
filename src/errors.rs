@@ -34,7 +34,8 @@ pub fn code_of(body: &Value) -> Option<String> {
         .or_else(|| body.get("error_code"))
         .or_else(|| body.get("err_code"))
         .or_else(|| body.get("chat_error_code"))
-        .or_else(|| body.get("code"))?;
+        .or_else(|| body.get("code"))
+        .or_else(|| body.get("error").and_then(|e| e.get("code")))?;
     match code {
         Value::String(text) if !text.trim().is_empty() && text != "0" => Some(text.clone()),
         Value::Number(n) if n.as_i64() != Some(0) => Some(n.to_string()),
@@ -119,6 +120,19 @@ pub fn from_bytes(status: u16, bytes: &[u8]) -> Error {
     let body = serde_json::from_slice(bytes)
         .unwrap_or_else(|_| json!({ "message": String::from_utf8_lossy(bytes) }));
     http_error(status, &body)
+}
+
+/// 流式输出开始后的错误事件（与 OpenAI / 插件协议一致的 error chunk）。
+pub fn event(error: &Error) -> Value {
+    json!({
+        "error": {
+            "message": error.message,
+            "status": error.status.unwrap_or(502),
+            "type": "upstream_error",
+            "code": error.code,
+            "reset_at": error.reset_at
+        }
+    })
 }
 
 #[cfg(test)]

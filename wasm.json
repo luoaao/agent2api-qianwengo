@@ -14,14 +14,16 @@
     "chat.stream.v1",
     "login.forms.v1",
     "login.interaction.v1",
-    "errors.v1"
+    "errors.v1",
+    "checkin.rolling.v1"
   ],
   "origins": [
     "https://chat2.qianwen.com",
     "https://chat2-api.qianwen.com",
     "https://passport.qianwen.com",
     "https://member.qianwen.com",
-    "https://api.qianwen.com"
+    "https://api.qianwen.com",
+    "https://coral3.qianwen.com"
   ],
   "memory_mib": 128,
   "concurrency": 8

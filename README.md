@@ -4,6 +4,10 @@
 
 > 非官方第三方插件，与阿里巴巴/千问官方无关。当前为本地自用版本，代码与社区收录规则保持独立。
 
+## 更新记录
+
+详见 [CHANGELOG.md](CHANGELOG.md)。当前版本 **v0.1.4**（对话切换为客户端原生 OpenAI 兼容接口 `/v1/chat/completions`，1M 上下文 + 原生 `tools`/`tool_calls`/`reasoning_content`；0.1.3 福利只读查询首次入库发布）。
+
 ## 功能特性
 
 - **分组**：`provider_category: "agent"`（agent 分组，provider id `qwen-go`）。
@@ -11,10 +15,8 @@
   - **手机号短信验证码登录**：窗口内纯 HTTP 交互（`sendSms.do` → `login.do`），未注册号码自动注册，全程不跳外部网页；多个账号并发登录按 flow 隔离状态互不覆盖。
   - **粘贴网页 Cookie**：从已登录 `qianwen.com` 的浏览器复制 Cookie（至少含 `tongyi_sso_ticket` 和 `tongyi_sso_ticket_hash`）粘贴导入。
   - 登录后用官方只读接口 `member/info` 在线校验并取真实数字 `userId` 作为账号唯一身份，同一账号用不同方式重复添加会自动合并。
-- **纯 HTTP SSE 对话**：`chat2.qianwen.com/api/v1/chat`，仅需上述双 Cookie，不需要客户端安全签名头；多轮上下文整理（带长度预算裁剪），正文快照流 + `req/detail` 兜底补全。
-- **工具调用（文本模拟）**：上游不提供面向外部函数的原生 function calling，插件按官方规范使用 SDK `ToolBridge` 做文本工具模拟：
-  - 支持 `tools`、`tool_choice`、流式 `tool_calls` delta 与 `finish_reason: "tool_calls"`，支持多轮 `role: "tool"` 工具结果回传。
-  - 模型元数据声明 `supportsToolCall: true`、`toolCallEmulated: true`；上下文总字符预算 80,000 字符，超限显式返回 400，绝不静默丢弃工具定义。
+- **客户端原生 OpenAI 兼容对话（0.1.4）**：`POST https://chat2.qianwen.com/v1/chat/completions`（纯 HTTP + 双 Cookie + 非空 `ut` 参数，不带 `sign_type`/`sign` 与无线保镖头即可）；原生支持 OpenAI `messages`、流式 SSE（`content` / `reasoning_content` / `usage`），上下文 1,000,000 tokens。
+- **原生工具调用（0.1.4）**：直接透传外部 OpenAI `tools`（含 `tool_choice` / `parallel_tool_calls`），解析上游标准 `delta.tool_calls` 与 `finish_reason: "tool_calls"`，支持多轮 `role: "tool"` 工具结果回传；模型元数据声明 `supportsToolCall: true`、`toolCallEmulated: false`、`supportsReasoning: true`，不再使用 ToolBridge 文本模拟。
 - **用量查询**：查询积分余额与 5 小时 / 每周频率额度窗口（按上游 `usedPercent` 换算剩余百分比）。
 
 ## 模型与积分倍率
@@ -31,6 +33,9 @@
 | `deepseek-v4.1-flash-1017` | DeepSeek-V4.1-Flash | 具体模型 | 0.11x |
 | `glm-5.4` | GLM-5.4 | 具体模型 | 0.69x |
 | `deepseek-v4-pro` | DeepSeek-V4-Pro | 具体模型 | 0.46x |
+| `kimi-k3.2-flash` | Kimi-K3.2-Flash（0.1.4 新增） | 具体模型 | 0.11x |
+| `kimi-k3.1-pro` | Kimi-K3.1-Pro（0.1.4 新增） | 具体模型 | 0.95x |
+| `mobile-office-assis-flash-l20d` | Qwen3.8-Flash L20D（0.1.4 新增） | 具体模型 | 0.05x |
 
 模型 ID 建议添加 `qwengo-` 前缀的专属映射别名（如 `qwengo-qwen-go-lite`、`qwengo-qwen4.0-max-preview`）并在客户端调用别名，避免与其它供应商的同名模型抢路由。刷模型接口：`POST /api/models/refresh`，请求体 `{"accounts":{},"providers":["qwen-go"]}`。
 
@@ -38,7 +43,7 @@
 
 - Cookie 无上游自动续期接口（`refresh: false`）：失效后需重新短信登录或重新粘贴 Cookie，插件会明确提示重新登录。
 - 不支持图片输入：携带图片的请求显式返回 HTTP 400。
-- 工具调用为文本模拟：模型按提示词协议输出结构化调用再转换为 `tool_calls`，不等同于上游原生 function calling。
+- 图片输入暂不支持：携带图片的请求显式返回 HTTP 400（客户端接口虽支持多模态，本插件尚未接入图片输入）。
 
 ## 安装
 
@@ -65,9 +70,17 @@ mkdir -p /tmp/qwgo-dist
 cp target/wasm32-unknown-unknown/release/agent2api_wasm_qwen_go.wasm /tmp/qwgo-dist/qwen-go.wasm
 cp pack.json wasm.json /tmp/qwgo-dist/
 cp -r assets /tmp/qwgo-dist/
-cd /tmp/qwgo-dist && zip -r ../agent2api-wasm-qwen-go-0.1.2-wasm32-unknown-unknown.zip .
+cd /tmp/qwgo-dist && zip -r ../agent2api-wasm-qwen-go-0.1.4-wasm32-unknown-unknown.zip .
 ```
 
 ## License
 
 AGPL-3.0-only（与内置官方 WASM SDK 保持一致；`sdk/` 来自 [ProvidersPlugin/Agent2Providers](https://github.com/ProvidersPlugin/Agent2Providers)）。
+
+- **福利与活动进度只读查询（0.1.3 新增，`claim.status` / 活动福利查询）**：`GET https://coral3.qianwen.com/qwen/points/query` 与 `/qwen/yearEndBoost/queryHome`（鉴权只需客户端 `kps` 令牌 URL 参数，无需 Cookie 或签名头）。
+  - 绑定方式：在登录表单（短信验证码步骤或粘贴 Cookie 方式）的**可选 `kps` 字段**中粘贴客户端 `kps` 值，**也可直接粘贴包含 `kps=` 的整段活动链接**（插件自动 URL 解码提取）；`kps` 存入账号 `secret.kps` 按账号隔离查询。
+  - 展示活动：每周进阶礼各阶段进度（带 `+积分` 奖励数字徽章）、每月免费补给是否已领、会员专享签到状态、年终邀请码是否已填/已邀人数。
+  - **严格只读**：签到与领取因官方强制校验客户端无线保镖原生签名，插件不伪造签名、不出死领取按钮（状态仅用 `claimed` / `ineligible`），`claim` 调用返回安全兜底说明。
+
+
+- **0.1.4 客户端原生对话接口**：对话从网页 `/api/v1/chat` 切换为客户端原生 OpenAI 兼容接口 `POST https://chat2.qianwen.com/v1/chat/completions`（查询参数 `ut=abc` 等，不带 `sign_type`/`sign`，仅双 Cookie + 最小请求头），上下文提升至 1,000,000 tokens，支持原生 `tools`/`tool_calls`/`reasoning_content`/`usage` 与 `stream: true` SSE；模型目录按客户端 `/api/v1/agent/model/panel` 更新（最大输出 128k/368k/384k），新增 kimi-k3.2-flash、kimi-k3.1-pro、mobile-office-assis-flash-l20d。

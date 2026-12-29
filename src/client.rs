@@ -8,7 +8,6 @@ use super::{errors, util};
 
 pub const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 pub const CHAT2_ORIGIN: &str = "https://chat2.qianwen.com";
-pub const CHAT2_API_ORIGIN: &str = "https://chat2-api.qianwen.com";
 pub const MEMBER_ORIGIN: &str = "https://member.qianwen.com";
 pub const LOGIN_PAGE: &str = "https://passport.qianwen.com/havanaone/login/login.htm?lang=zh_CN&bizEntrance=qianwen_unified_login&bizName=tongyi";
 pub const SEND_SMS_URL: &str = "https://passport.qianwen.com/havanaone/loginLegacy/sms/sendSms.do?bizEntrance=qianwen_unified_login&bizName=tongyi";

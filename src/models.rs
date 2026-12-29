@@ -1,45 +1,58 @@
-//! 千问Go 模型目录：静态映射（参数均来自拦截官方前端真实 chat 请求，零积分拦截获取）。
+//! 千问Go 模型目录（客户端原生模型面板 `/api/v1/agent/model/panel` 抓包结果）。
+//!
+//! 模型上下文均为 1,000,000 tokens；具体模型/档位与最大输出按客户端面板返回。
 
 use agent2api_wasm_sdk::{self as sdk, json, Result, Value};
 
-/// (对外模型 id, 展示名, 上游 model 参数, 上游 model_tier 参数, 积分倍率说明)
-pub const CATALOG: &[(&str, &str, &str, Option<&str>, &str)] = &[
-    ("qwen-go-lite", "千问Go 极速档（自动匹配·0.1x）", "qwen3.8-flash", Some("lite"), "0.1x"),
-    ("qwen-go-standard", "千问Go 标准档（自动匹配·0.3x）", "glm-5.2", Some("standard"), "0.3x"),
-    ("qwen-go-advanced", "千问Go 高级档（自动匹配·0.5x）", "qwen3.7-max", Some("advanced"), "0.5x"),
-    ("qwen4.0-max-preview", "Qwen4-Max（0.45x）", "qwen4.0-max-preview", None, "0.45x"),
-    ("qwen3.8-max", "Qwen3.8-Max（0.7x）", "qwen3.8-max", None, "0.7x"),
-    ("qwen3.8-flash", "Qwen3.8-Flash（0.05x）", "qwen3.8-flash", None, "0.05x"),
-    ("MiniMax-M4", "MiniMax-M4（0.35x）", "MiniMax-M4", None, "0.35x"),
-    ("deepseek-v4.1-flash-1017", "DeepSeek-V4.1-Flash（0.11x）", "deepseek-v4.1-flash-1017", None, "0.11x"),
-    ("glm-5.4", "GLM-5.4（0.69x）", "glm-5.4", None, "0.69x"),
-    ("deepseek-v4-pro", "DeepSeek-V4-Pro（0.46x）", "deepseek-v4-pro", None, "0.46x"),
+pub struct ModelSpec {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub upstream: &'static str,
+    pub tier: Option<&'static str>,
+    pub rate: &'static str,
+    pub context: u64,
+    pub max_output: u64,
+}
+
+pub const CATALOG: &[ModelSpec] = &[
+    ModelSpec { id: "qwen-go-lite", name: "千问Go 极速档（自动匹配·0.1x）", upstream: "qwen3.8-flash", tier: Some("lite"), rate: "0.1x", context: 1_000_000, max_output: 128_000 },
+    ModelSpec { id: "qwen-go-standard", name: "千问Go 标准档（自动匹配·0.3x）", upstream: "deepseek-v4.1-flash-1017", tier: Some("standard"), rate: "0.3x", context: 1_000_000, max_output: 384_000 },
+    ModelSpec { id: "qwen-go-advanced", name: "千问Go 高级档（自动匹配·0.5x）", upstream: "qwen4-max", tier: Some("advanced"), rate: "0.5x", context: 1_000_000, max_output: 128_000 },
+    ModelSpec { id: "qwen4.0-max-preview", name: "Qwen4-Max（0.45x）", upstream: "qwen4-max", tier: None, rate: "0.45x", context: 1_000_000, max_output: 128_000 },
+    ModelSpec { id: "qwen3.8-max", name: "Qwen3.8-Max（0.7x）", upstream: "qwen3.8-max", tier: None, rate: "0.7x", context: 1_000_000, max_output: 128_000 },
+    ModelSpec { id: "qwen3.8-flash", name: "Qwen3.8-Flash（0.05x）", upstream: "qwen3.8-flash", tier: None, rate: "0.05x", context: 1_000_000, max_output: 128_000 },
+    ModelSpec { id: "MiniMax-M4", name: "MiniMax-M4（0.35x）", upstream: "MiniMax-M4", tier: None, rate: "0.35x", context: 1_000_000, max_output: 128_000 },
+    ModelSpec { id: "kimi-k3.2-flash", name: "Kimi-K3.2-Flash（0.11x）", upstream: "kimi-k3.2-flash", tier: None, rate: "0.11x", context: 1_000_000, max_output: 368_000 },
+    ModelSpec { id: "kimi-k3.1-pro", name: "Kimi-K3.1-Pro（0.95x）", upstream: "kimi-k3.1-pro", tier: None, rate: "0.95x", context: 1_000_000, max_output: 368_000 },
+    ModelSpec { id: "deepseek-v4.1-flash-1017", name: "DeepSeek-V4.1-Flash（0.11x）", upstream: "deepseek-v4.1-flash-1017", tier: None, rate: "0.11x", context: 1_000_000, max_output: 384_000 },
+    ModelSpec { id: "glm-5.4", name: "GLM-5.4（0.69x）", upstream: "glm-5.4", tier: None, rate: "0.69x", context: 1_000_000, max_output: 128_000 },
+    ModelSpec { id: "deepseek-v4-pro", name: "DeepSeek-V4-Pro（0.46x）", upstream: "deepseek-v4-pro", tier: None, rate: "0.46x", context: 1_000_000, max_output: 384_000 },
+    ModelSpec { id: "mobile-office-assis-flash-l20d", name: "Qwen3.8-Flash（L20D·0.05x）", upstream: "mobile-office-assis-flash-l20d", tier: None, rate: "0.05x", context: 1_000_000, max_output: 128_000 },
 ];
 
 pub fn catalog_models() -> Vec<Value> {
     CATALOG
         .iter()
-        .map(|(id, name, upstream, tier, rate)| {
-            let m = json!({
-                "id": id,
-                "name": name,
-                "label": name,
+        .map(|spec| {
+            json!({
+                "id": spec.id,
+                "name": spec.name,
+                "label": spec.name,
                 "provider": "qwen-go",
                 "supportsToolCall": true,
-                "toolCallEmulated": true,
+                "toolCallEmulated": false,
                 "supportsImages": false,
-                "supportsReasoning": false,
-                "isDefault": *id == "qwen-go-lite",
-                "catalogSource": "qwen_go_static",
-                "rateLabel": rate
-            });
-            let _ = tier;
-            let _ = upstream;
-            m
+                "supportsReasoning": true,
+                "isDefault": spec.id == "qwen-go-lite",
+                "catalogSource": "qwen_go_client_panel",
+                "rateLabel": spec.rate,
+                "maxInputTokens": spec.context,
+                "maxOutputTokens": spec.max_output,
+                "kind": "chat"
+            })
         })
         .collect()
 }
-
 
 fn outcome(mut list: Value, refreshed: bool) -> Value {
     list["refreshed"] = json!(refreshed);
@@ -47,26 +60,14 @@ fn outcome(mut list: Value, refreshed: bool) -> Value {
     list
 }
 
-fn build_models() -> Vec<Value> {
-    catalog_models()
-        .into_iter()
-        .map(|mut m| {
-            m["kind"] = json!("chat");
-            m["maxInputTokens"] = json!(128_000);
-            m["maxOutputTokens"] = json!(16_384);
-            m
-        })
-        .collect()
-}
-
 pub fn list(_params: &Value) -> Result<Value> {
     // 静态目录与账号无关，即使宿主无账号上下文调用也返回完整清单。
-    Ok(outcome(json!({ "models": build_models(), "meta": { "remote": false, "refreshed_at": sdk::now() } }), false))
+    Ok(outcome(json!({ "models": catalog_models(), "meta": { "remote": false, "refreshed_at": sdk::now() } }), false))
 }
 
 pub fn refresh(_params: &Value) -> Result<Value> {
     Ok(outcome(json!({
-        "models": build_models(),
+        "models": catalog_models(),
         "meta": { "remote": true, "refreshed_at": sdk::now() }
     }), true))
 }
@@ -83,15 +84,15 @@ pub fn resolve_model(requested: &str) -> (String, Option<String>) {
         }
     }
     // 先精确匹配目录 id
-    for (id, _, upstream, tier, _) in CATALOG {
-        if *id == trimmed {
-            return ((*upstream).to_string(), tier.map(str::to_string));
+    for spec in CATALOG {
+        if spec.id == trimmed {
+            return (spec.upstream.to_string(), spec.tier.map(str::to_string));
         }
     }
     // qwengo- 前缀去掉后匹配目录 id
-    for (id, _, upstream, tier, _) in CATALOG {
-        if format!("qwengo-{id}") == requested.trim() {
-            return ((*upstream).to_string(), tier.map(str::to_string));
+    for spec in CATALOG {
+        if format!("qwengo-{}", spec.id) == requested.trim() {
+            return (spec.upstream.to_string(), spec.tier.map(str::to_string));
         }
     }
     // 若直接传了上游 model code 也允许（model_tier 不带）
@@ -108,8 +109,21 @@ mod tests {
     #[test]
     fn resolves_ids_and_aliases() {
         assert_eq!(resolve_model("qwen-go-lite"), ("qwen3.8-flash".into(), Some("lite".into())));
-        assert_eq!(resolve_model("qwengo-qwen4.0-max-preview").0, "qwen4.0-max-preview");
+        assert_eq!(resolve_model("qwen-go-standard"), ("deepseek-v4.1-flash-1017".into(), Some("standard".into())));
+        assert_eq!(resolve_model("qwengo-qwen4.0-max-preview"), ("qwen4-max".into(), None));
         assert_eq!(resolve_model("glm-5.4").0, "glm-5.4");
-        assert_eq!(catalog_models().len(), 10);
+        assert_eq!(catalog_models().len(), 13);
+    }
+
+    #[test]
+    fn catalog_has_client_context_and_native_tools() {
+        let models = catalog_models();
+        let first = &models[0];
+        assert_eq!(first["maxInputTokens"], 1_000_000);
+        assert_eq!(first["maxOutputTokens"], 128_000);
+        assert_eq!(first["toolCallEmulated"], false);
+        assert_eq!(first["supportsReasoning"], true);
+        let flash = models.iter().find(|m| m["id"] == "deepseek-v4.1-flash-1017").unwrap();
+        assert_eq!(flash["maxOutputTokens"], 384_000);
     }
 }
