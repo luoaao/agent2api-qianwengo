@@ -18,7 +18,7 @@ use super::{account, client, errors, models, util};
 
 const CHAT_TIMEOUT_MS: u64 = 600_000;
 const CLIENT_UA: &str = "OpenAI/JS 6.26.0";
-const CLIENT_QUERY: &str = "biz_id=ai_qwen&pr=qwen&fr=win&device=pc&chat_client=h5&la=zh-CN&ve=5.4.7.340&ch=pcqwen%40store_lenovo&pf=7002&bi=999&ut=abc";
+const CLIENT_QUERY: &str = "biz_id=ai_qwen&pr=qwen&fr=win&device=pc&chat_client=h5&la=zh-CN&ve=5.5.3.357&ch=pcqwen%40store_lenovo&pf=7002&bi=999&ut=abc";
 const MAX_UPSTREAM_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_MESSAGES: usize = 2000;
 const MAX_TOOLS: usize = 256;

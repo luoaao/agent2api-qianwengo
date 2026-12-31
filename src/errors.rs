@@ -52,12 +52,15 @@ pub fn classify(status: u16, body: &Value) -> Value {
         code.clone().unwrap_or_default().to_ascii_lowercase()
     );
     let base = format!("上游返回 {status}: {raw}");
+    let is_guest_quota = code.as_deref() == Some("COWORK_GUEST_QUOTA_EXCEEDED")
+        || raw.contains("游客体验次数已用完");
     let is_auth = status == 401
         || code.as_deref() == Some("NOT_LOGIN")
         || raw.contains("未登录")
         || lower.contains("not login")
         || lower.contains("not_login")
         || lower.contains("user not logged in")
+        || lower.contains("force_logout")
         || lower.contains("fail_sys_user_validate");
     let is_quota = status == 429
         || status == 402
@@ -73,7 +76,12 @@ pub fn classify(status: u16, body: &Value) -> Value {
         || lower.contains("content_filter")
         || lower.contains("content policy")
         || lower.contains("black_intent");
-    let (kind, message): (&str, String) = if is_auth {
+    let (kind, message): (&str, String) = if is_guest_quota {
+        (
+            "token_expired",
+            format!("{base}；当前处于千问未登录游客态且游客体验次数已用完（登录票据未生效或被踢），请重新短信登录或粘贴有效 Cookie 激活会话"),
+        )
+    } else if is_auth {
         ("token_expired", format!("{base}；千问登录已失效，请重新登录（短信登录或重新粘贴 Cookie）"))
     } else if is_quota {
         ("quota_limited", base)
@@ -150,5 +158,24 @@ mod tests {
     fn credit_exhausted_is_quota() {
         let body = json!({"message":"积分不足，请升级套餐"});
         assert_eq!(classify(200, &body)["kind"], "quota_limited");
+    }
+
+    #[test]
+    fn guest_quota_exhausted_maps_to_relogin() {
+        let body = json!({
+            "error": {
+                "code": "COWORK_GUEST_QUOTA_EXCEEDED",
+                "type": "rate_limit",
+                "message": "游客体验次数已用完，请登录后继续使用"
+            }
+        });
+        assert_eq!(classify(200, &body)["kind"], "token_expired");
+        assert_eq!(http_error(502, &body).status, Some(401));
+    }
+
+    #[test]
+    fn force_logout_ticket_invalid_is_token_expired() {
+        let body = json!({"errorCode":"FORCE_LOGOUT_TICKET_INVALID","errorMsg":"ticket invalid","success":false});
+        assert_eq!(classify(200, &body)["kind"], "token_expired");
     }
 }

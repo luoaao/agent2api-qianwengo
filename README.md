@@ -32,7 +32,6 @@
 | `deepseek-v4-pro` | DeepSeek-V4-Pro | 具体模型 | 0.46x |
 | `kimi-k3.2-flash` | Kimi-K3.2-Flash（0.1.4 新增） | 具体模型 | 0.11x |
 | `kimi-k3.1-pro` | Kimi-K3.1-Pro（0.1.4 新增） | 具体模型 | 0.95x |
-| `mobile-office-assis-flash-l20d` | Qwen3.8-Flash L20D（0.1.4 新增） | 具体模型 | 0.05x |
 
 模型 ID 建议添加 `qwengo-` 前缀的专属映射别名（如 `qwengo-qwen-go-lite`、`qwengo-qwen4.0-max-preview`）并在客户端调用别名，避免与其它供应商的同名模型抢路由。刷模型接口：`POST /api/models/refresh`，请求体 `{"accounts":{},"providers":["qwen-go"]}`。
 
@@ -82,3 +81,8 @@ AGPL-3.0-only（与内置官方 WASM SDK 保持一致；`sdk/` 来自 [Providers
 - **0.1.4 客户端原生对话接口**：对话从网页 `/api/v1/chat` 切换为客户端原生 OpenAI 兼容接口 `POST https://chat2.qianwen.com/v1/chat/completions`（查询参数 `ut=abc` 等，不带 `sign_type`/`sign`，仅双 Cookie + 最小请求头），上下文提升至 1,000,000 tokens，支持原生 `tools`/`tool_calls`/`reasoning_content`/`usage` 与 `stream: true` SSE；模型目录按客户端 `/api/v1/agent/model/panel` 更新（最大输出 128k/368k/384k），新增 kimi-k3.2-flash、kimi-k3.1-pro、mobile-office-assis-flash-l20d。
 
 - **0.1.5 多模态图片输入**：`messages` 的 `content` 支持数组形式并透传 `image_url`（`{"type":"image_url","image_url":{"url":"data:image/...;base64,..."}}`，也兼容 `image_url` 直接为字符串与 `input_image`），纯文本消息仍合并为字符串；模型元数据按客户端面板真实多模态标记 `supportsImages`（`deepseek-v4-pro` 为 `false`，其余为 `true`）。
+
+## 0.1.6 更新（2026-12-31）
+
+- 模型目录对齐最新客户端模型面板：移除上游已隐藏（`show: false`）的 `mobile-office-assis-flash-l20d`（目录 12 个模型），标准档最大输出修正为面板档位上限 128k；接口 `ve` 参数更新为 `5.5.3.357`。
+- 错误分类修复：`COWORK_GUEST_QUOTA_EXCEEDED`（游客体验次数已用完）与 `FORCE_LOGOUT_TICKET_INVALID` 归为 `token_expired`（401），提示重新登录激活会话，不再当可用账号反复重试。

@@ -17,7 +17,7 @@ pub struct ModelSpec {
 
 pub const CATALOG: &[ModelSpec] = &[
     ModelSpec { id: "qwen-go-lite", name: "千问Go 极速档（自动匹配·0.1x）", upstream: "qwen3.8-flash", tier: Some("lite"), rate: "0.1x", context: 1_000_000, max_output: 128_000, images: true },
-    ModelSpec { id: "qwen-go-standard", name: "千问Go 标准档（自动匹配·0.3x）", upstream: "deepseek-v4.1-flash-1017", tier: Some("standard"), rate: "0.3x", context: 1_000_000, max_output: 384_000, images: true },
+    ModelSpec { id: "qwen-go-standard", name: "千问Go 标准档（自动匹配·0.3x）", upstream: "deepseek-v4.1-flash-1017", tier: Some("standard"), rate: "0.3x", context: 1_000_000, max_output: 128_000, images: true },
     ModelSpec { id: "qwen-go-advanced", name: "千问Go 高级档（自动匹配·0.5x）", upstream: "qwen4-max", tier: Some("advanced"), rate: "0.5x", context: 1_000_000, max_output: 128_000, images: true },
     ModelSpec { id: "qwen4.0-max-preview", name: "Qwen4-Max（0.45x）", upstream: "qwen4-max", tier: None, rate: "0.45x", context: 1_000_000, max_output: 128_000, images: true },
     ModelSpec { id: "qwen3.8-max", name: "Qwen3.8-Max（0.7x）", upstream: "qwen3.8-max", tier: None, rate: "0.7x", context: 1_000_000, max_output: 128_000, images: true },
@@ -28,7 +28,6 @@ pub const CATALOG: &[ModelSpec] = &[
     ModelSpec { id: "deepseek-v4.1-flash-1017", name: "DeepSeek-V4.1-Flash（0.11x）", upstream: "deepseek-v4.1-flash-1017", tier: None, rate: "0.11x", context: 1_000_000, max_output: 384_000, images: true },
     ModelSpec { id: "glm-5.4", name: "GLM-5.4（0.69x）", upstream: "glm-5.4", tier: None, rate: "0.69x", context: 1_000_000, max_output: 128_000, images: true },
     ModelSpec { id: "deepseek-v4-pro", name: "DeepSeek-V4-Pro（0.46x）", upstream: "deepseek-v4-pro", tier: None, rate: "0.46x", context: 1_000_000, max_output: 384_000, images: false },
-    ModelSpec { id: "mobile-office-assis-flash-l20d", name: "Qwen3.8-Flash（L20D·0.05x）", upstream: "mobile-office-assis-flash-l20d", tier: None, rate: "0.05x", context: 1_000_000, max_output: 128_000, images: true },
 ];
 
 pub fn catalog_models() -> Vec<Value> {
@@ -113,7 +112,7 @@ mod tests {
         assert_eq!(resolve_model("qwen-go-standard"), ("deepseek-v4.1-flash-1017".into(), Some("standard".into())));
         assert_eq!(resolve_model("qwengo-qwen4.0-max-preview"), ("qwen4-max".into(), None));
         assert_eq!(resolve_model("glm-5.4").0, "glm-5.4");
-        assert_eq!(catalog_models().len(), 13);
+        assert_eq!(catalog_models().len(), 12);
     }
 
     #[test]
